@@ -199,7 +199,7 @@ class DeviceRegistry(
      * skinTempSample, respSample, gravitySample, stepSample, ppgHrSample, ppgWaveformSample,
      * ecgWaveformSample, event, battery, dailyMetric,
      * sleepSession, journal, workout, appleDaily, metricSeries, dayOwnership, sleepStateSample, labMarker,
-     * liveSession, dismissedWorkout, dismissedSleep. DeviceRegistryTest.deleteDeviceDataCallsEveryDaoDeleteMethod
+     * liveSession, dismissedWorkout, dismissedSleep, the five lift* tables, ouraMetSample. DeviceRegistryTest.deleteDeviceDataCallsEveryDaoDeleteMethod
      * guards completeness (fails if a delete*For DAO method isn't wired in here).
      */
     suspend fun deleteDeviceData(id: String) {
@@ -236,6 +236,7 @@ class DeviceRegistry(
             dao.deleteLiftProgramItemsFor(id)
             dao.deleteLiftSessionsFor(id)
             dao.deleteLiftSetsFor(id)
+            dao.deleteOuraMetFor(id)
         }
     }
 
