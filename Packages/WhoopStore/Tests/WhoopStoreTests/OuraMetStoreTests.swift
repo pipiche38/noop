@@ -6,7 +6,7 @@ import GRDB
 /// the diagnostic JSONL sidecar. Proves the table exists, keys by (deviceId, ts), round-trips + dedupes
 /// like every stream table, and is cleared by "delete all of this device's data".
 final class OuraMetStoreTests: XCTestCase {
-    func testV47CreatesOuraMetSampleTable() async throws {
+    func testV49CreatesOuraMetSampleTable() async throws {
         let store = try await WhoopStore.inMemory()
         let tables = try await store.tableNames()
         XCTAssertTrue(tables.contains("ouraMetSample"))
@@ -14,6 +14,36 @@ final class OuraMetStoreTests: XCTestCase {
         XCTAssertEqual(pk, ["deviceId", "ts"])
         let cols = try await store.columnNamesForTest(table: "ouraMetSample")
         XCTAssertEqual(cols, ["deviceId", "ts", "met", "state", "epochS"])
+    }
+
+    /// Integration phone builds up to 2026-10-04 registered this table as `v48-oura-met-sample`, before
+    /// upstream took v48 for `ecgWaveformSample`. Such a database reopens on the renumbered chain: the
+    /// ECG table is added, the banked MET rows survive, and a second open has nothing left to apply.
+    func testDatabaseThatAppliedTheOldV48NameUpgradesWithoutLosingRows() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("met-v48-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("noop.sqlite").path
+        do {
+            let old = try DatabaseQueue(path: path)
+            try WhoopStore.makeMigrator().migrate(old, upTo: "v47-rr-whoop5-fill")
+            try await old.write { db in
+                try db.execute(sql: """
+                    CREATE TABLE ouraMetSample (deviceId TEXT NOT NULL, ts INTEGER NOT NULL, met DOUBLE NOT NULL,
+                        state INTEGER NOT NULL, epochS INTEGER NOT NULL, PRIMARY KEY (deviceId, ts));
+                    INSERT INTO ouraMetSample VALUES ('oura-A', 1755208800, 1.1, 2, 60), ('oura-A', 1755208860, 3.0, 2, 60);
+                    INSERT INTO grdb_migrations (identifier) VALUES ('v48-oura-met-sample');
+                    """)
+            }
+            try old.close()
+        }
+        for _ in 0..<2 {
+            let store = try await WhoopStore(path: path)
+            let tables = try await store.tableNames()
+            XCTAssertTrue(tables.contains("ecgWaveformSample"))
+            let kept = try await store.ouraMetSamples(deviceId: "oura-A", from: 0, to: .max, limit: 10)
+            XCTAssertEqual(kept.map(\.met), [1.1, 3.0])
+        }
     }
 
     /// 2026-09-17, first hardware day: `ts` is anchored ring time and the `0x13` anchor is per session, so
