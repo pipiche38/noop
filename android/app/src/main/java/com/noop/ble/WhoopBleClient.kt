@@ -3332,6 +3332,7 @@ class WhoopBleClient(
                         ouraMetCalories = NoopPrefs.ouraMetCalories(context),   // #2242
                         effortMethod = NoopPrefs.effortMethod(context),
                         dayCycleMode = NoopPrefs.dayCycleMode(context),
+                        sleepTimeSource = NoopPrefs.sleepTimeSource(context),
                     )
                 }.onSuccess {
                     // Advance the shared watermark so the next 15-min tick sees no change and skips (#836).

@@ -521,6 +521,7 @@ object IntelligenceEngine {
         // persisted 0x50 MET rows are read and handed to analyzeDay, which scores `activeKcalEst` by
         // Oura's method instead of the HR path. Default false = byte-identical.
         ouraMetCalories: Boolean = false,
+        sleepTimeSource: SleepTimeSource = SleepTimeSource.RING,
         // Persisted backing for [stepsMotionCache]. Context-free like the rest of this layer, mirroring
         // manualStepCoefficient / persistStepsCalibration above: the Context-aware caller (AppViewModel)
         // reads and writes SharedPreferences and passes the accessors down. The defaults are no-ops, so a
@@ -562,7 +563,7 @@ object IntelligenceEngine {
                 nowSeconds, ownerSource, manualStepCoefficient, persistStepsCalibration, baselineEpoch,
                 recoveryEpoch, diag, useExperimentalSleepV2, useMotionAwareWake, sleepTraceSink, recoveryTraceSink,
                 stepsTraceSink, universalSink, workoutsTraceSink, hrvTraceSink, deepHrvWindow,
-                spo2CandidateDisplay, effortMethod, dayCycleMode)
+                spo2CandidateDisplay, effortMethod, dayCycleMode, sleepTimeSource)
             val result = if (healed == 0) out
             // #899 heal re-pass: the pass above deleted overlapping duplicate sleep sessions AFTER its days
             // were scored, and the read-side dedup those days consumed had no bank-recency witness (the fresh
@@ -573,7 +574,7 @@ object IntelligenceEngine {
                 nowSeconds, ownerSource, manualStepCoefficient, persistStepsCalibration, baselineEpoch,
                 recoveryEpoch, diag, useExperimentalSleepV2, useMotionAwareWake, sleepTraceSink, recoveryTraceSink,
                 stepsTraceSink, universalSink, workoutsTraceSink, hrvTraceSink, deepHrvWindow,
-                spo2CandidateDisplay, effortMethod, dayCycleMode).first
+                spo2CandidateDisplay, effortMethod, dayCycleMode, sleepTimeSource).first
             // Write the pruned cache back, after the heal re-pass so the payload reflects whichever pass ran
             // last, and only when it moved. `serialize` renders sorted, so a pass that reused every day
             // produces the string already stored and skips the write entirely.
@@ -699,6 +700,7 @@ object IntelligenceEngine {
         // #1545: the Effort TRIMP recipe, threaded from the public wrapper.
         effortMethod: StrainScorer.Method = StrainScorer.Method.EDWARDS,
         dayCycleMode: DayCycleMode = DayCycleMode.SLEEP_ONSET,
+        sleepTimeSource: SleepTimeSource = SleepTimeSource.RING,
         // #899 heal re-pass: the second component of the return is how many overlapping duplicate sleep
         // sessions the heal below deleted this pass. The public wrapper re-runs ONCE when it is non-zero
         // so the affected days re-score against the cleaned store.
@@ -899,6 +901,7 @@ object IntelligenceEngine {
             effortMethod.toString(),
             dayCycleMode.persistedValue,
             ouraMetCaloriesForPass.toString(),   // #2242
+            sleepTimeSource.persistedValue,
         ).joinToString("|")
         // Drop the whole cache on a config change. Under [analyzeGate] (this whole pass runs holding the
         // lock), so mutating the object-level cache here is race-free.
@@ -1094,6 +1097,7 @@ object IntelligenceEngine {
                 repo, owner, from, to, ownerSource, skinFamilyByOwner, skinWornToleranceByOwner,
                 skinAnchorByOwner, skinAnchorResolvedOwners, skinAnchorScanFrom, skinAnchorScanTo, hr,
                 dayStart, tzOffsetSeconds, ouraMetCaloriesForPass,
+                sleepTimeSource,
             )
             val skin = skinReads.skin
             val spo2 = skinReads.spo2
@@ -1174,7 +1178,12 @@ object IntelligenceEngine {
                             day = day, attempted = false, reason = "stored-hypnogram",
                             gravRows = grav.size, storedNights = stored.size,
                         ))
-                        stored
+                        // The lookback spans more than one night, so a stored hypnogram does not mean THIS
+                        // night has one. The ring's own bed window fills a night it left without.
+                        stored + SleepStager.bedWindowSessions(
+                            day, skinReads.bedWindows, known = stored, hr = hr, rr = rr, resp = resp,
+                            traceSink = ::dayDiag,
+                        )
                     }
                     stored.isNotEmpty() -> {
                         // The import namespace keeps #804's exclusion — its rows are not handed to
@@ -1198,7 +1207,9 @@ object IntelligenceEngine {
                             day = day, attempted = true, reason = "no-motion-no-hypnogram",
                             gravRows = grav.size, storedNights = 0,
                         ))
-                        SleepStager.hrOnlySessions(day, hr, rr, resp, traceSink = ::dayDiag)
+                        SleepStager.sessionsWithoutHypnogram(
+                            day, skinReads.bedWindows, hr, rr, resp, traceSink = ::dayDiag,
+                        )
                     }
                 }
             } else {
@@ -2965,7 +2976,7 @@ object IntelligenceEngine {
         "hrvBaseline", "rhrBaseline", "age", "sex", "stepTicksPerStep", "maxHROverride",
         "tzOffset", "sleepNeedHours", "sleepConsistency", "habitualMidsleep",
         "experimentalSleepV2", "motionAwareWake", "deepHrvWindow", "spo2CandidateDisplay",
-        "effortMethod", "dayCycleMode", "ouraMetCalories",
+        "effortMethod", "dayCycleMode", "ouraMetCalories", "sleepTimeSource",
     )
 
     /** Which config field(s) changed between two signatures, for the `configDropped` tally.
@@ -3104,6 +3115,7 @@ object IntelligenceEngine {
         dayStart: Long,
         tzOffsetSeconds: Long,
         ouraMetCalories: Boolean,
+        sleepTimeSource: SleepTimeSource,
     ): DaySkinReads {
         val skin = repo.skinTempSamples(owner, from, to, StreamReadCap.SKIN)
         // #93: WHOOP 4.0 raw SpO2 PPG samples for the night; analyzeDay banks the nightly red/IR ADC
@@ -3149,7 +3161,8 @@ object IntelligenceEngine {
         // only when its off-wrist coverage reaches maxOffWristSleepFraction, so a real night with a
         // short off-wrist tail survives. Pairing needs WRIST_ON too (to bound each interval); a span
         // still open at the window end closes at `to`. Empty when the strap emitted no wrist events.
-        val wristOff = AnalyticsEngine.offWristIntervals(repo.events(owner, from, to, STREAM_LIMIT), to, hr)
+        val events = repo.events(owner, from, to, STREAM_LIMIT)
+        val wristOff = AnalyticsEngine.offWristIntervals(events, to, hr)
         // #2242: the day owner's OWN per-minute MET series (an Oura ring's persisted 0x50 rows), calendar-day
         // scoped like dayHr, read only while the Experimental toggle is on. Same `owner` as every other read
         // — the registry's active id, never a raw address — so a WHOOP owner reads an empty table and stays
@@ -3164,7 +3177,10 @@ object IntelligenceEngine {
         } else {
             null
         }
-        return DaySkinReads(skin, spo2, skinFamily, skinWornToleranceSec, skinAnchorRaw, wristOff)
+        return DaySkinReads(
+            skin, spo2, skinFamily, skinWornToleranceSec, skinAnchorRaw, wristOff,
+            bedWindows = SleepStager.bedWindows(events, sleepTimeSource),
+        )
     }
 
     /** What [readDaySkinAndWristOff] hands back. A holder rather than loose returns so the call site
@@ -3176,6 +3192,8 @@ object IntelligenceEngine {
         val skinWornToleranceSec: Long,
         val skinAnchorRaw: Double?,
         val wristOff: List<Pair<Long, Long>>,
+        /** The ring's own bed windows (0x76), from the same event read. Empty for any other owner. */
+        val bedWindows: List<SleepStager.BedWindow>,
     )
 
     /**

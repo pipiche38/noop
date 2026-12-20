@@ -103,7 +103,7 @@ final class IntelligenceEngine: ObservableObject {
         "hrvBaseline", "rhrBaseline", "age", "sex", "stepTicksPerStep", "maxHROverride",
         "tzOffset", "sleepNeedHours", "sleepConsistency", "habitualMidsleep",
         "experimentalSleepV2", "motionAwareWake", "deepHrvWindow", "spo2CandidateDisplay",
-        "effortMethod", "dayCycleMode", "ouraMetCalories",
+        "effortMethod", "dayCycleMode", "ouraMetCalories", "sleepTimeSource",
     ]
 
     /// Which config field(s) moved between two signatures, for the `configDropped` tally.
@@ -1072,6 +1072,8 @@ final class IntelligenceEngine: ObservableObject {
         // `activeKcalEst` by Oura's method instead of the HR path. Global, so it joins the config
         // signature below: flipping it must re-score every cached day, not just the next one.
         let ouraMetCaloriesOn = UserDefaults.standard.bool(forKey: AppModel.ouraMetCaloriesKey)
+        let sleepTimeSource = SleepTimeSource.persisted(
+            UserDefaults.standard.string(forKey: SleepTimeSource.storageKey))
 
         // Zero the per-day probe counters so the line emitted after the steps phase describes THIS pass
         // and never accumulates across the back-to-back passes an offload storm is made of. Must precede
@@ -1136,6 +1138,7 @@ final class IntelligenceEngine: ObservableObject {
             "\(effortMethodGlobal)",
             dayCycleMode.rawValue,
             "\(ouraMetCaloriesOn)",   // #2242
+            sleepTimeSource.rawValue,
         ].joined(separator: "|")
         // Drop the whole cache on a config change, then snapshot it into a Sendable `let` for the detached
         // loop (the engine is @MainActor; the loop can't touch `self`). The loop returns the updated cache
@@ -1534,7 +1537,11 @@ final class IntelligenceEngine: ObservableObject {
                         traceSink?(SleepStager.GateTrace.hrOnlyGateLine(
                             day: day, attempted: false, reason: "stored-hypnogram",
                             gravRows: grav.count, storedNights: stored.count))
-                        providedSleep = stored
+                        // The lookback spans more than one night, so a stored hypnogram does not mean THIS
+                        // night has one. The ring's own bed window fills a night it left without.
+                        providedSleep = stored + SleepStager.bedWindowSessions(
+                            day: day, windows: SleepStager.bedWindows(events: wristEvents, source: sleepTimeSource), known: stored,
+                            hr: hr, rr: rr, resp: resp, traceSink: traceSink)
                     } else if !stored.isEmpty {
                         traceSink?(SleepStager.GateTrace.hrOnlyGateLine(
                             day: day, attempted: false, reason: "stored-sessions-exist",
@@ -1548,8 +1555,9 @@ final class IntelligenceEngine: ObservableObject {
                         traceSink?(SleepStager.GateTrace.hrOnlyGateLine(
                             day: day, attempted: true, reason: "no-motion-no-hypnogram",
                             gravRows: grav.count, storedNights: 0))
-                        providedSleep = SleepStager.hrOnlySessions(day: day, hr: hr, rr: rr, resp: resp,
-                                                                   traceSink: traceSink)
+                        providedSleep = SleepStager.sessionsWithoutHypnogram(
+                            day: day, windows: SleepStager.bedWindows(events: wristEvents, source: sleepTimeSource),
+                            hr: hr, rr: rr, resp: resp, traceSink: traceSink)
                     }
                 } else {
                     providedSleep = []

@@ -1360,6 +1360,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         ouraMetCalories = NoopPrefs.ouraMetCalories(appContext),   // #2242
                         effortMethod = NoopPrefs.effortMethod(appContext),
                         dayCycleMode = NoopPrefs.dayCycleMode(appContext),
+                        sleepTimeSource = NoopPrefs.sleepTimeSource(appContext),
                     )
                     // analyzeRecent now hops to Dispatchers.Default; a scope cancellation surfaces as a
                     // CancellationException that runCatching would otherwise swallow, breaking the loop's
@@ -2058,6 +2059,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 ouraMetCalories = NoopPrefs.ouraMetCalories(appContext),   // #2242
                 effortMethod = NoopPrefs.effortMethod(appContext),
                 dayCycleMode = NoopPrefs.dayCycleMode(appContext),
+                sleepTimeSource = NoopPrefs.sleepTimeSource(appContext),
             )
         }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it }
         IntelligenceEngine.stepsHasMotionSink = null
@@ -2951,6 +2953,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Change the shared boundary used by additive daily metrics and immediately rebuild affected rows. */
     fun setDayCycleMode(mode: com.noop.analytics.DayCycleMode) {
         NoopPrefs.setDayCycleMode(appContext, mode)
+        viewModelScope.launch { rescoreAfterEdit() }
+    }
+
+    /** Choose who sets the start and end of a ring night without sleep stages, and re-score at once. */
+    fun setSleepTimeSource(source: com.noop.analytics.SleepTimeSource) {
+        NoopPrefs.setSleepTimeSource(appContext, source)
         viewModelScope.launch { rescoreAfterEdit() }
     }
 
