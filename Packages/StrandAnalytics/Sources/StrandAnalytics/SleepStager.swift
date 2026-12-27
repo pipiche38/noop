@@ -662,6 +662,7 @@ public enum SleepStager {
     /// and it lives outside this package. The spine and the anchor below it stay `internal` — the tests
     /// reach them with `@testable`, and nothing outside should be building its own spine.
     public static func hrOnlySessions(day: String, hr: [HRSample], rr: [RRInterval], resp: [RespSample],
+                                      motion: [RingMotion] = [],
                                       minMinutes: Int = minSleepMin,
                                       traceSink: ((String) -> Void)? = nil) -> [SleepSession] {
         let hrS = hr.sorted { $0.ts < $1.ts }
@@ -690,7 +691,7 @@ public enum SleepStager {
             longestSleepS = max(longestSleepS, p.end - p.start)
             if (p.end - p.start) < minMinutes * 60 { continue }
             let stages = SleepStagerV2.stageSession(start: p.start, end: p.end, grav: [],
-                                                    hr: hrS, rr: rrS, resp: resp)
+                                                    hr: hrS, rr: rrS, resp: resp, motion: motion)
             staged += 1
             if stages.isEmpty { continue }
             // #1884: MEASURED, not nilled. The bounds here are inferred from heart rate, which is why
@@ -778,6 +779,23 @@ public enum SleepStager {
         return spans
     }
 
+    /// The parts of `spans` during which the ring moved: a raised heart rate in a still body is not wake.
+    /// Unchanged when there is no ring motion to judge by.
+    static func movedSpans(_ spans: [(start: Int, end: Int)], motion: [RingMotion]) -> [(start: Int, end: Int)] {
+        if motion.isEmpty || spans.isEmpty { return spans }
+        let reach = SleepStagerV2.RingMotionWake.shipped.halfWindow
+        var moved = Set<Int>()
+        for m in motion where m.seconds > 0 { for k in (m.ts / 30 - reach)...(m.ts / 30 + reach) { moved.insert(k) } }
+        var out: [(start: Int, end: Int)] = []
+        for w in spans {
+            for k in (w.start / 30)..<((w.end + 29) / 30) where moved.contains(k) {
+                let a = max(w.start, k * 30), b = min(w.end, k * 30 + 30)
+                if let last = out.last, last.end == a { out[out.count - 1].end = b } else { out.append((start: a, end: b)) }
+            }
+        }
+        return out
+    }
+
     /// `stages` with every part inside `spans` relabelled wake. Bounds and order are unchanged.
     /// Kotlin twin: `SleepStager.overlayWake`.
     static func overlayWake(_ stages: [StageSegment], spans: [(start: Int, end: Int)]) -> [StageSegment] {
@@ -804,6 +822,15 @@ public enum SleepStager {
         return out
     }
 
+    /// The ring's own motion windows among `events`. Empty for a strap, which has a gravity stream instead.
+    public static func ringMotion(events: [WhoopEvent]) -> [RingMotion] {
+        events.compactMap { e in
+            guard e.kind == OuraStreamMapping.motionEventKind,
+                  let seconds = e.payload["motion_seconds"]?.intValue, seconds >= 0 else { return nil }
+            return RingMotion(ts: e.ts, seconds: seconds)
+        }
+    }
+
     /// The bed windows among `events`, oldest first. The ring restates one night many times while its end
     /// moves, so of any windows that overlap only the most recently written is kept. None when the user
     /// chose NOOP's own sleep times.
@@ -827,6 +854,7 @@ public enum SleepStager {
     /// Kotlin twin: `SleepStager.bedWindowSessions`.
     public static func bedWindowSessions(day: String, windows: [BedWindow], known: [SleepSession] = [],
                                          hr: [HRSample], rr: [RRInterval], resp: [RespSample],
+                                         motion: [RingMotion] = [],
                                          minMinutes: Int = minSleepMin,
                                          traceSink: ((String) -> Void)? = nil) -> [SleepSession] {
         let open = windows.filter { w in !known.contains { w.overlaps($0) } }
@@ -841,10 +869,10 @@ public enum SleepStager {
             var kept = false
             if minutes >= minMinutes, covered >= bedWindowMinHrCoverage {
                 let staged = SleepStagerV2.stageSession(start: w.start, end: w.end, grav: [],
-                                                        hr: hrS, rr: rrS, resp: resp)
+                                                        hr: hrS, rr: rrS, resp: resp, motion: motion)
                 if !staged.isEmpty {
                     kept = true
-                    let stages = overlayWake(staged, spans: raisedHrSpans(inside))
+                    let stages = overlayWake(staged, spans: movedSpans(raisedHrSpans(inside), motion: motion))
                     out.append(SleepSession(start: w.start, end: w.end,
                                             efficiency: efficiency(start: w.start, end: w.end, stages: stages),
                                             stages: stages,
@@ -864,10 +892,11 @@ public enum SleepStager {
     /// Kotlin twin: `SleepStager.sessionsWithoutHypnogram`.
     public static func sessionsWithoutHypnogram(day: String, windows: [BedWindow],
                                                 hr: [HRSample], rr: [RRInterval], resp: [RespSample],
+                                                motion: [RingMotion] = [],
                                                 traceSink: ((String) -> Void)? = nil) -> [SleepSession] {
-        let timed = bedWindowSessions(day: day, windows: windows, hr: hr, rr: rr, resp: resp,
+        let timed = bedWindowSessions(day: day, windows: windows, hr: hr, rr: rr, resp: resp, motion: motion,
                                       traceSink: traceSink)
-        let spine = hrOnlySessions(day: day, hr: hr, rr: rr, resp: resp, traceSink: traceSink)
+        let spine = hrOnlySessions(day: day, hr: hr, rr: rr, resp: resp, motion: motion, traceSink: traceSink)
             .filter { s in !timed.contains { $0.start < s.end && s.start < $0.end } }
         return (timed + spine).sorted { $0.start < $1.start }
     }

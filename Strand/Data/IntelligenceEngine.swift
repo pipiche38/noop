@@ -1507,6 +1507,7 @@ final class IntelligenceEngine: ObservableObject {
                 // whoever owns it.
                 let providedSleep: [SleepSession]
                 if grav.count < 2 {
+                    let ringMotion = SleepStager.ringMotion(events: wristEvents)
                     let persisted = (try? await store.sleepSessions(deviceId: owner, from: from, to: to,
                                                                     limit: 4000)) ?? []
                     let stored = persisted.compactMap { AnalyticsEngine.sleepSession(fromProvided: $0) }
@@ -1518,7 +1519,7 @@ final class IntelligenceEngine: ObservableObject {
                         // night has one. The ring's own bed window fills a night it left without.
                         providedSleep = stored + SleepStager.bedWindowSessions(
                             day: day, windows: SleepStager.bedWindows(events: wristEvents, source: sleepTimeSource), known: stored,
-                            hr: hr, rr: rr, resp: resp, traceSink: traceSink)
+                            hr: hr, rr: rr, resp: resp, motion: ringMotion, traceSink: traceSink)
                     } else if !stored.isEmpty {
                         traceSink?(SleepStager.GateTrace.hrOnlyGateLine(
                             day: day, attempted: false, reason: "stored-sessions-exist",
@@ -1534,7 +1535,7 @@ final class IntelligenceEngine: ObservableObject {
                             gravRows: grav.count, storedNights: 0))
                         providedSleep = SleepStager.sessionsWithoutHypnogram(
                             day: day, windows: SleepStager.bedWindows(events: wristEvents, source: sleepTimeSource),
-                            hr: hr, rr: rr, resp: resp, traceSink: traceSink)
+                            hr: hr, rr: rr, resp: resp, motion: ringMotion, traceSink: traceSink)
                     }
                 } else {
                     providedSleep = []
