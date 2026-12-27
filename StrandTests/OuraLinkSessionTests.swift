@@ -10,11 +10,20 @@ import XCTest
 final class OuraLinkSessionTests: XCTestCase {
     private let ring = UUID()
 
-    func testARepeatedReportOfTheSameLinkIsNotBroughtUpAgain() {
+    /// The restore's discovery can be lost, so a repeat before auth must ask again, not be swallowed: a
+    /// swallowed one leaves the ring connected and silent.
+    func testARepeatedReportBeforeAuthAsksForTheServicesAgain() {
         var session = OuraLinkSession()
-        XCTAssertTrue(session.begin(ring))
-        XCTAssertFalse(session.begin(ring))
-        XCTAssertFalse(session.begin(ring))
+        XCTAssertEqual(session.begin(ring), .bringUp)
+        XCTAssertEqual(session.begin(ring), .rediscover)
+        XCTAssertEqual(session.begin(ring), .rediscover)
+    }
+
+    func testARepeatedReportAfterAuthStartedIsIgnored() {
+        var session = OuraLinkSession()
+        _ = session.begin(ring)
+        _ = session.claimHandshake()
+        XCTAssertEqual(session.begin(ring), .ignore)
     }
 
     func testTheHandshakeStartsOncePerLink() {
@@ -39,7 +48,7 @@ final class OuraLinkSessionTests: XCTestCase {
         _ = session.begin(ring)
         _ = session.claimHandshake()
         session.end()
-        XCTAssertTrue(session.begin(ring))
+        XCTAssertEqual(session.begin(ring), .bringUp)
         XCTAssertTrue(session.claimHandshake())
     }
 
@@ -47,7 +56,7 @@ final class OuraLinkSessionTests: XCTestCase {
         var session = OuraLinkSession()
         _ = session.begin(ring)
         _ = session.claimHandshake()
-        XCTAssertTrue(session.begin(UUID()))
+        XCTAssertEqual(session.begin(UUID()), .bringUp)
         XCTAssertTrue(session.claimHandshake())
     }
 }

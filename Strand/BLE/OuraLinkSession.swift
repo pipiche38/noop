@@ -11,16 +11,26 @@ import Foundation
 ///
 /// Deliberately free of CoreBluetooth, like `PendingConnect`, so the rule can be tested without a radio.
 struct OuraLinkSession: Equatable {
+    /// What a "connected" report asks for.
+    enum Report: Equatable {
+        /// A link that has had no bring-up yet.
+        case bringUp
+        /// A repeat, before the handshake started: ask for the services again and keep the session. The
+        /// restore runs before the radio is up, and a discovery asked for then is never answered.
+        case rediscover
+        /// A repeat, with the handshake already started: nothing to do.
+        case ignore
+    }
+
     private var linkID: UUID?
     private var handshakeStarted = false
 
-    /// A link to `id` was reported up. True when it needs a bring-up, false when this is a repeat report
-    /// of the link that already had one.
-    mutating func begin(_ id: UUID) -> Bool {
-        guard linkID != id else { return false }
+    /// A link to `id` was reported up.
+    mutating func begin(_ id: UUID) -> Report {
+        guard linkID != id else { return handshakeStarted ? .ignore : .rediscover }
         linkID = id
         handshakeStarted = false
-        return true
+        return .bringUp
     }
 
     /// Notifications are live. True the first time on a link; false afterwards, so the handshake is

@@ -3105,8 +3105,17 @@ extension OuraLiveSource: @preconcurrency CBCentralManagerDelegate {
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         // After a state restoration the same link is reported by the restore AND by the replayed connect.
-        guard linkSession.begin(peripheral.identifier) else {
-            log("Oura: connected again on a link already being set up - keeping the current session")
+        switch linkSession.begin(peripheral.identifier) {
+        case .bringUp:
+            break
+        case .rediscover:
+            // The restore's own discovery ran before the radio was up and may never be answered. Asking
+            // twice is harmless: the handshake still starts once.
+            log("Oura: connected again before auth started - asking for the services again")
+            peripheral.discoverServices([Self.service])
+            return
+        case .ignore:
+            log("Oura: connected again with auth already started - keeping the current session")
             return
         }
         log("Oura: connected - discovering services")
