@@ -635,6 +635,11 @@ public final class OuraLiveSource: NSObject, ObservableObject {
         central.connect(p, options: nil)
     }
 
+    /// A connect is outstanding or the link is up.
+    private var isReachingRing: Bool {
+        peripheral?.state == .connecting || peripheral?.state == .connected
+    }
+
     /// Re-reach the paired ring after an involuntary drop or a failed connect, unless the teardown was
     /// intentional or there is no known ring.
     ///
@@ -643,6 +648,9 @@ public final class OuraLiveSource: NSObject, ObservableObject {
     /// off to a STANDING CoreBluetooth connect that survives suspension. The timed block is guarded again on
     /// wake: a `stop()` that lands in the meantime cancels it (it re-checks `intentionalDisconnect` and that
     /// the target is unchanged), so a deliberate teardown never races a stale reconnect.
+    ///
+    /// It also re-checks `isReachingRing`: the radio coming back replays the parked connect, and a retry
+    /// scheduled before that must not issue a second one over it.
     private func scheduleReconnect() {
         guard !intentionalDisconnect, let id = reconnectID else { return }
         failedReconnectAttempts += 1
@@ -663,14 +671,16 @@ public final class OuraLiveSource: NSObject, ObservableObject {
                 + "(attempt \(failedReconnectAttempts))")
             standingConnectAt = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
-                guard let self, !self.intentionalDisconnect, self.reconnectID == id else { return }
+                guard let self, !self.intentionalDisconnect, self.reconnectID == id,
+                      !self.isReachingRing else { return }
                 self.issueStandingConnect(id)
             }
 
         case .timedRetry(let delay):
             log("Oura: reconnecting in \(Int(delay))s (attempt \(failedReconnectAttempts))")
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, !self.intentionalDisconnect, self.reconnectID == id else { return }
+                guard let self, !self.intentionalDisconnect, self.reconnectID == id,
+                      !self.isReachingRing else { return }
                 self.connect(id)
             }
         }
@@ -3045,6 +3055,7 @@ extension OuraLiveSource: @preconcurrency CBCentralManagerDelegate {
                     seenPeripherals[id] = p
                     peripheral = p
                     p.delegate = self
+                    linkPhase = .connecting
                     log("Oura: connecting to \(id) - targeted (the radio was not up when it was asked for)")
                     central.connect(p, options: nil)
                 }
@@ -3066,6 +3077,18 @@ extension OuraLiveSource: @preconcurrency CBCentralManagerDelegate {
             // a didDisconnect here, so end the session too or the next link would look like a repeat.
             linkSession.end()
             markLinkDown()
+            linkPhase = .disconnected
+            // Nor does it promise a callback for a connect that was outstanding, so park the ring here or
+            // `.poweredOn` has nothing to replay and only a relaunch brings it back.
+            let alreadyParked = pendingConnectID != nil
+            pendingConnectID = PendingConnect.parkedOnRadioLoss(pending: pendingConnectID, target: reconnectID,
+                                                                isIntentional: intentionalDisconnect)
+            standingConnectAt = nil   // it died with the radio
+            // Below `.poweredOff` every CBPeripheral is invalid and has to be retrieved again.
+            if central.state != .poweredOff { seenPeripherals.removeAll() }
+            if !alreadyParked, let id = pendingConnectID {
+                log("Oura: Bluetooth went down (state=\(central.state.rawValue)) - will reconnect to \(id) when it is back")
+            }
         }
     }
 
