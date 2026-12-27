@@ -822,6 +822,15 @@ public enum SleepStager {
         return out
     }
 
+    /// The ring's own motion windows among `events`. Empty for a strap, which has a gravity stream instead.
+    public static func ringMotion(events: [WhoopEvent]) -> [RingMotion] {
+        events.compactMap { e in
+            guard e.kind == OuraStreamMapping.motionEventKind,
+                  let seconds = e.payload["motion_seconds"]?.intValue, seconds >= 0 else { return nil }
+            return RingMotion(ts: e.ts, seconds: seconds)
+        }
+    }
+
     /// The bed windows among `events`, oldest first. The ring restates one night many times while its end
     /// moves, so of any windows that overlap only the most recently written is kept. None when the user
     /// chose NOOP's own sleep times.

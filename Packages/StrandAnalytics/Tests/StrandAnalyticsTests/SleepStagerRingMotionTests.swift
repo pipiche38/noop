@@ -1,5 +1,6 @@
 import XCTest
 import WhoopProtocol
+import WhoopStore
 @testable import StrandAnalytics
 
 /// Ring motion as a wake signal on nights with no gravity stream.
@@ -49,5 +50,14 @@ final class SleepStagerRingMotionTests: XCTestCase {
         let kept = SleepStager.movedSpans(spans, motion: [RingMotion(ts: bed + 1800, seconds: 9)])
         XCTAssertEqual(kept.count, 1)
         XCTAssertEqual(kept[0].end - kept[0].start, 15 * 30)
+    }
+
+    func testOnlyTheRingsMotionEventsAreRead() {
+        let events = [
+            WhoopEvent(ts: 100, kind: OuraStreamMapping.motionEventKind, payload: ["motion_seconds": .int(12)]),
+            WhoopEvent(ts: 130, kind: OuraStreamMapping.motionEventKind, payload: ["orientation": .int(3)]),
+            WhoopEvent(ts: 160, kind: OuraStreamMapping.bedWindowEventKind, payload: ["motion_seconds": .int(9)]),
+        ]
+        XCTAssertEqual(SleepStager.ringMotion(events: events), [RingMotion(ts: 100, seconds: 12)])
     }
 }
