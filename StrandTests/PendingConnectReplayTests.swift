@@ -117,4 +117,26 @@ final class PendingConnectReplayTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - The radio going down
+
+    /// The regression: Bluetooth off during a reconnect left nothing parked, so its return replayed `.idle`.
+    func testTheRingBeingReachedIsParkedAndReplayedWhenTheRadioReturns() {
+        let ring = UUID()
+        let parked = PendingConnect.parkedOnRadioLoss(pending: nil, target: ring, isIntentional: false)
+        XCTAssertEqual(parked, ring)
+        XCTAssertEqual(PendingConnect.replay(isPending: parked != nil, isHeld: true, didRetrieve: false, isScanning: false),
+                       .connect)
+    }
+
+    func testAConnectAlreadyParkedWins() {
+        let asked = UUID()
+        XCTAssertEqual(PendingConnect.parkedOnRadioLoss(pending: asked, target: UUID(), isIntentional: false), asked)
+    }
+
+    /// A deliberate stop, or a ring NOOP was refused by, must not come back because Bluetooth was toggled.
+    func testNothingIsParkedAfterADeliberateTeardownOrWithoutATarget() {
+        XCTAssertNil(PendingConnect.parkedOnRadioLoss(pending: nil, target: UUID(), isIntentional: true))
+        XCTAssertNil(PendingConnect.parkedOnRadioLoss(pending: nil, target: nil, isIntentional: false))
+    }
 }

@@ -55,4 +55,19 @@ enum PendingConnect {
         // first-ever pairing arrives.
         return isScanning ? .scan : .discover
     }
+
+    /// The device to park when the radio goes down, so `.poweredOn` has something to replay.
+    ///
+    /// Turning Bluetooth off kills an outstanding connect, and CoreBluetooth promises no
+    /// `didFailToConnect` or `didDisconnectPeripheral` for it. With nothing parked the replay is `.idle`
+    /// and the device stays away until the app is relaunched.
+    ///
+    /// - Parameters:
+    ///   - pending: a connect already parked. It is the newest request, so it wins.
+    ///   - target: the paired device to keep reaching, nil once the user or a refused pairing dropped it.
+    ///   - isIntentional: the last teardown was deliberate, so nothing may bring the link back.
+    static func parkedOnRadioLoss(pending: UUID?, target: UUID?, isIntentional: Bool) -> UUID? {
+        if let pending { return pending }
+        return isIntentional ? nil : target
+    }
 }
