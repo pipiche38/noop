@@ -30,6 +30,13 @@ import WhoopProtocol
 //   6. Viterbi/HMM transition smoothing with a sticky transition matrix.
 // All coefficients are fixed a-priori from sleep physiology + population base rates (NOT fit to labels).
 
+/// One motion window the ring reported: `seconds` of movement, stamped at `ts`.
+public struct RingMotion: Equatable, Sendable {
+    public let ts: Int
+    public let seconds: Int
+    public init(ts: Int, seconds: Int) { self.ts = ts; self.seconds = seconds }
+}
+
 public enum SleepStagerV2 {
 
     /// Build a 30 s hypnogram for `[start, end]` with this recipe and return `StageSegment`s tiling the
@@ -38,7 +45,8 @@ public enum SleepStagerV2 {
     /// consumed — respiration regularity is recovered from the R-R stream (RSA), the path available on both
     /// WHOOP 4 and 5. The recipe stages "wake" naturally (no separate pre-onset / post-wake forcing).
     public static func stageSession(start: Int, end: Int, grav: [GravitySample],
-                                    hr: [HRSample], rr: [RRInterval], resp: [RespSample]) -> [StageSegment] {
+                                    hr: [HRSample], rr: [RRInterval], resp: [RespSample],
+                                    motion: [RingMotion] = []) -> [StageSegment] {
         // v7.0.2 perf (#707): stage each night AT MOST ONCE per (window, input-fingerprint). The post-sync
         // scoring loop and the self-heal restage call this with byte-identical streams across passes; without
         // the cache each call re-allocates the large per-second HR/gravity dictionaries below before
@@ -80,15 +88,19 @@ public enum SleepStagerV2 {
                                lo: start - Self.padLo, hi: end + Self.padHi, ts: { $0.ts })
         let rrW = clipToWindow(rrO,
                                lo: start - Self.padLo, hi: end + Self.padHi, ts: { $0.ts })
+        let motionO = stableOrder(motion.count, { motion[$0].ts }).map { $0.map { motion[$0] } } ?? motion
+        let motionW = clipToWindow(motionO,
+                                   lo: start - Self.padLo, hi: end + Self.padHi, ts: { $0.ts })
         let key = V2Key(
             start: start, end: end,
             grav: StreamFingerprint.of(gravW, ts: { $0.ts }, quant: {
                 StreamFingerprint.gravityQuant(x: $0.x, y: $0.y, z: $0.z)
             }),
             hr: StreamFingerprint.of(hrW, ts: { $0.ts }, quant: { Int($0.bpm) }),
-            rr: StreamFingerprint.of(rrW, ts: { $0.ts }, quant: { Int($0.rrMs) }))
+            rr: StreamFingerprint.of(rrW, ts: { $0.ts }, quant: { Int($0.rrMs) }),
+            motion: StreamFingerprint.of(motionW, ts: { $0.ts }, quant: { $0.seconds }))
         return stageCache.value(key) {
-            stageSessionUncached(start: start, end: end, grav: gravW, hr: hrW, rr: rrW, resp: resp)
+            stageSessionUncached(start: start, end: end, grav: gravW, hr: hrW, rr: rrW, resp: resp, motion: motionW)
         }
     }
 
@@ -122,6 +134,7 @@ public enum SleepStagerV2 {
     private struct V2Key: Hashable {
         let start: Int; let end: Int
         let grav: StreamFingerprint; let hr: StreamFingerprint; let rr: StreamFingerprint
+        let motion: StreamFingerprint
     }
 
     /// ≈ a couple of weeks of distinct nights (incl. re-staged edits); FIFO-evicted, result-only.
@@ -130,9 +143,10 @@ public enum SleepStagerV2 {
     /// The unchanged staging recipe. Split out verbatim from `stageSession` so the public entry can memoize
     /// in front of it; behaviour is byte-identical (a cache miss runs exactly this).
     private static func stageSessionUncached(start: Int, end: Int, grav: [GravitySample],
-                                             hr: [HRSample], rr: [RRInterval], resp: [RespSample]) -> [StageSegment] {
+                                             hr: [HRSample], rr: [RRInterval], resp: [RespSample],
+                                             motion: [RingMotion]) -> [StageSegment] {
         // The public veneer has already established stable timestamp order before clipping.
-        let feats = features(start: start, end: end, grav: grav, hr: hr, rr: rr)
+        let feats = features(start: start, end: end, grav: grav, hr: hr, rr: rr, motion: motion)
         if feats.isEmpty { return [StageSegment(start: start, end: end, stage: "light")] }
         let labels = stageEpochs(feats)
 
@@ -248,6 +262,22 @@ public enum SleepStagerV2 {
         /// guard reads it — the deep term and the REM ramp stay fractions of the session, which is what they
         /// are (see `cyclePrior`).
         let minutesSinceOnset: Double
+        /// Seconds of movement per 30 s the ring itself reported, averaged over the epochs around this one.
+        /// nil when no ring motion was given, which leaves the recipe exactly as it was.
+        var ringMotion: Double? = nil
+    }
+
+    /// How ring motion (`0x47`) votes for wake on a night with no gravity stream. Without it every epoch is
+    /// `motionQuiescent`, heart rate may never vote wake, and "awake" cannot win an epoch.
+    struct RingMotionWake: Sendable {
+        /// Epochs averaged on each side. At most 11, which `padLo` covers.
+        var halfWindow: Int
+        /// Log-odds per unit of `ln(1 + seconds)` above `pivot`.
+        var gain: Double
+        var pivot: Double
+        /// Chosen on 48 nights of one wearer (Jul-Oct 2026) against the Oura app's stages, checked on 9 later
+        /// nights. EXPERIMENTAL: one wearer, and the reference is another algorithm, not a sleep lab.
+        static let shipped = RingMotionWake(halfWindow: 7, gain: 1.5, pivot: 0.4)
     }
 
     // MARK: - Feature extraction
@@ -257,7 +287,8 @@ public enum SleepStagerV2 {
     /// superset of every read window — so the 5-/11-min HR windows and the RSA beat window still reach to the
     /// session edges exactly as before; only rows no window could touch were dropped.
     static func features(start: Int, end: Int, grav: [GravitySample],
-                         hr: [HRSample], rr: [RRInterval]) -> [Epoch] {
+                         hr: [HRSample], rr: [RRInterval], motion: [RingMotion] = [],
+                         ring: RingMotionWake = .shipped) -> [Epoch] {
         if end <= start { return [] }
         let span = Double(max(1, end - start))
 
@@ -393,6 +424,17 @@ public enum SleepStagerV2 {
                 start: r.start, hr: r.hr, hrVar: r.hrVar, hrFlat11: r.hrFlat11,
                 moveFrac: Double(moves) / Double(r.gapSec), jerkMax: r.jerkMax, respReg: r.respReg,
                 clock: r.clock, jerkScale: jerkScale, minutesSinceOnset: r.minutes))
+        }
+        if !motion.isEmpty {
+            // The ring sends a window only when something moved, so a missing one means still.
+            var byEpoch = [Int: Int]()
+            for m in motion { byEpoch[Int((Double(m.ts) / 30).rounded(.down)), default: 0] += m.seconds }
+            for i in feats.indices {
+                let k = feats[i].start / 30
+                var sum = 0
+                for j in (k - ring.halfWindow)...(k + ring.halfWindow) { sum += min(30, byEpoch[j] ?? 0) }
+                feats[i].ringMotion = Double(sum) / Double(2 * ring.halfWindow + 1)
+            }
         }
         return feats
     }
@@ -589,7 +631,7 @@ public enum SleepStagerV2 {
     /// one Viterbi over an already-built lattice, not a second featurisation, and `stageSession` memoizes the
     /// whole thing anyway. When no sustained run exists the origin falls back to the window start, which is
     /// exactly the origin the shipped `c`-based guard used.
-    static func stageEpochs(_ feats: [Epoch]) -> [String] {
+    static func stageEpochs(_ feats: [Epoch], ring: RingMotionWake = .shipped) -> [String] {
         if feats.isEmpty { return [] }
 
         // Per-night z-score over the present values (population std; 0 std → 1 so a flat channel is neutral).
@@ -626,12 +668,15 @@ public enum SleepStagerV2 {
             // upstream's restored (post-#437) cardiac coefficients verbatim, so a night with any motion stages
             // byte-identical to upstream; the correction only ever holds a still, elevated-HR epoch.
             let awakeCardiac0 = 0.8 * zhvv + 0.4 * zhrv
-            let awakeCardiac = motionQuiescent(f) ? min(0.0, awakeCardiac0) : awakeCardiac0
+            let ringVote = f.ringMotion.map { ring.gain * (log(1 + $0) - ring.pivot) } ?? 0.0
+            let still = motionQuiescent(f)
+                && ringVote <= 0   // where the ring moved, heart rate may vote wake too
+            let awakeCardiac = still ? min(0.0, awakeCardiac0) : awakeCardiac0
             var em: [String: Double] = [
                 "deep": -1.1 * zhvv - 0.5 * zmvv - gate + baseLogPrior["deep"]!,
                 "rem": 0.6 * zhvv - 0.6 * zmvv + 0.4 * zhrv + baseLogPrior["rem"]!,
                 "light": baseLogPrior["light"]!,
-                "awake": 1.0 * zmvv + awakeCardiac + baseLogPrior["awake"]!,
+                "awake": 1.0 * zmvv + awakeCardiac + ringVote + baseLogPrior["awake"]!,
             ]
             // Guard DISABLED here (`.infinity` ⇒ `remLatencyGuard` = 0); pass 2 below adds it once onset is known.
             let pr = cyclePrior(f.clock, .infinity)
