@@ -41,6 +41,22 @@ public enum PhysiologicalSteps {
     }
     private static let minMainSleepSeconds = 3 * 3_600
 
+    /// Adds the user's sleep rows that no longer share a start with any detected block to the day's blocks.
+    /// A detected start drifts between passes, so a corrected night can lose its twin. A row with a corrected
+    /// bedtime (`editedOnset`) is that night: it replaces the detected blocks it overlaps and is classified like
+    /// them. A row without one was logged by hand and stays a nap.
+    /// Kotlin twin: `PhysiologicalSteps.foldTwinlessEdits`.
+    public static func foldTwinlessEdits(detected: [SleepBlock], edits: [SleepBlock]) -> [SleepBlock] {
+        let corrected = edits.filter { $0.editedOnset != nil }
+        let kept = detected.filter { block in
+            !corrected.contains { $0.effectiveOnset < block.end && block.effectiveOnset < $0.end }
+        }
+        return kept + edits.map {
+            SleepBlock(onset: $0.onset, end: $0.end, id: $0.id, editedOnset: $0.editedOnset,
+                       kind: $0.editedOnset == nil ? .nap : .unclassified)
+        }
+    }
+
     /// Kotlin twin: `PhysiologicalSteps.classifyForCycle`.
     public static func classifyForCycle(_ blocks: [SleepBlock], offsetSec: Int,
                                         habitualMidsleepSec: Int?) -> [SleepBlock] {
