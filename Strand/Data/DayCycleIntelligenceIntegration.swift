@@ -133,14 +133,16 @@ import WhoopStore
                     efficiency: row.efficiency ?? 0, stages: AnalyticsEngine.decodeStages(row.stagesJSON),
                     restingHR: row.restingHr, avgHRV: row.avgHrv))
             }
+            var twinless: [PhysiologicalSteps.SleepBlock] = []
             for edit in dayEdits where !detectedStarts.contains(edit.startTs) {
-                blocks.append(.init(onset: edit.startTs, end: edit.endTs,
-                    id: "manual:\(edit.startTs)", editedOnset: edit.startTsAdjusted, kind: .nap))
+                twinless.append(.init(onset: edit.startTs, end: edit.endTs,
+                    id: "manual:\(edit.startTs)", editedOnset: edit.startTsAdjusted))
                 sleepContexts.append(SleepSession(start: edit.effectiveStartTs, end: edit.endTs,
                     efficiency: 0, stages: [], restingHR: nil, avgHRV: nil))
             }
             let classified = PhysiologicalSteps.classifyForCycle(
-                blocks, offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec)
+                PhysiologicalSteps.foldTwinlessEdits(detected: blocks, edits: twinless),
+                offsetSec: offsetSec, habitualMidsleepSec: habitualMidsleepSec)
             guard let winner = classified.filter({ $0.kind == .mainSleep })
                 .min(by: { $0.effectiveOnset < $1.effectiveOnset }), winner.effectiveOnset <= now else { continue }
             boundaries.append(.init(sleepId: winner.id, onset: winner.effectiveOnset))

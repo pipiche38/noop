@@ -38,6 +38,22 @@ object PhysiologicalSteps {
 
     private const val MIN_MAIN_SLEEP_SECONDS = 3 * 3_600L
 
+    /**
+     * Adds the user's sleep rows that no longer share a start with any detected block to the day's blocks.
+     * A detected start drifts between passes, so a corrected night can lose its twin. A row with a corrected
+     * bedtime ([SleepBlock.editedOnset]) is that night: it replaces the detected blocks it overlaps and is
+     * classified like them. A row without one was logged by hand and stays a nap.
+     * Swift twin: `PhysiologicalSteps.foldTwinlessEdits`.
+     */
+    fun foldTwinlessEdits(detected: List<SleepBlock>, edits: List<SleepBlock>): List<SleepBlock> {
+        val corrected = edits.filter { it.editedOnset != null }
+        val kept = detected.filter { block ->
+            corrected.none { it.effectiveOnset < block.end && block.effectiveOnset < it.end }
+        }
+        return kept + edits.map {
+            it.copy(kind = if (it.editedOnset == null) SleepKind.NAP else SleepKind.UNCLASSIFIED)
+        }
+    }
 
     /**
      * Apply the same user-visible main-vs-nap shape used by the sleep surfaces: only the canonical overnight

@@ -119,6 +119,7 @@ internal object PhysiologicalStepCycleEngine {
             val dayEdits = editedRowsByDay[res.daily.day].orEmpty()
             val editsByDetectedStart = dayEdits.associateBy { it.startTs }
             val detectedStarts = res.sleepSessions.mapTo(HashSet()) { it.start }
+            val twinless = ArrayList<PhysiologicalSteps.SleepBlock>()
             val blocks = buildList {
                 for (session in res.sleepSessions) {
                     val edit = editsByDetectedStart[session.start]
@@ -138,13 +139,12 @@ internal object PhysiologicalStepCycleEngine {
                 }
                 for (edit in dayEdits) {
                     if (edit.startTs !in detectedStarts) {
-                        add(
+                        twinless.add(
                             PhysiologicalSteps.SleepBlock(
                                 onset = edit.startTs,
                                 end = edit.endTs,
                                 id = "manual:${edit.startTs}",
                                 editedOnset = edit.startTsAdjusted,
-                                kind = PhysiologicalSteps.SleepKind.NAP,
                             ),
                         )
                         sleepContext += DetectedSleep(
@@ -159,7 +159,7 @@ internal object PhysiologicalStepCycleEngine {
                 }
             }
             val classified = PhysiologicalSteps.classifyForCycle(
-                blocks, tzOffsetSeconds, habitualMidsleepSec,
+                PhysiologicalSteps.foldTwinlessEdits(blocks, twinless), tzOffsetSeconds, habitualMidsleepSec,
             )
             PhysiologicalSteps.mainSleepOnset(
                 classified, tzOffsetSeconds, habitualMidsleepSec,
